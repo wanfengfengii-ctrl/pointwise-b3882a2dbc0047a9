@@ -17,5 +17,5 @@ def get_release(db: Connection, release_id: str) -> IssuedRelease:
         raise ReleaseNotFound('unknown release')
     source = json.loads(row['source_json'])
     source['assets'] = tuple(source['assets'])
-    package = ReleasePackage(row['html'], ReleaseSource(proof=row['proof'], **source))
+    package = ReleasePackage(bytes(row['html']), ReleaseSource(proof=row['proof'], **source))
     return IssuedRelease(row['id'], package)

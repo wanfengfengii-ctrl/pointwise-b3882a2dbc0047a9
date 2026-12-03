@@ -11,6 +11,15 @@ from assets.intake import freeze_asset
 from assets.validation import InvalidAsset
 from proofs.render import make_proof
 from proofs.results import ProofRecord, load_proof
+from release.exhibition import (
+    ExhibitionRejected,
+    ServiceOptions,
+    create_exhibition_tables,
+    eligibility_grant,
+    enable_exhibition,
+    exhibition_progress,
+    withdraw_exhibition,
+)
 from release.database import initialize_database, open_database, write_transaction
 from release.eligibility import ReleaseRejected
 from release.issue import issue_release
@@ -64,7 +73,8 @@ def _proof_state(proof: ProofRecord) -> dict:
     return state
 
 
-def _post(db: sqlite3.Connection, route: tuple[str, ...], payload: dict) -> tuple[int, dict]:
+def _post(db: sqlite3.Connection, route: tuple[str, ...], payload: dict,
+          options: ServiceOptions) -> tuple[int, dict]:
     match route:
         case ('assets',):
             revision = freeze_asset(db, payload)
@@ -100,6 +110,12 @@ def _post(db: sqlite3.Connection, route: tuple[str, ...], payload: dict) -> tupl
             _require_fields(payload, 'proof')
             receipt = issue_release(db, sign_id, _identifier(payload['proof'], 'proof'))
             return 201, {'release': receipt.id, 'source': asdict(receipt.package.source)}
+        case ('exhibitions',):
+            return enable_exhibition(db, payload, options)
+        case ('exhibitions', public_id, 'withdraw') if public_id:
+            return withdraw_exhibition(db, public_id, payload, options)
+        case ('internal', 'eligibility'):
+            return eligibility_grant(db, payload, options)
         case _:
             raise _RequestError(404, 'unknown endpoint')
 
@@ -122,6 +138,8 @@ def _get(db: sqlite3.Connection, route: tuple[str, ...]) -> tuple[int, dict]:
                 'source': asdict(receipt.package.source),
                 'html': receipt.package.html.decode('utf-8'),
             }
+        case ('exhibitions', public_id) if public_id:
+            return exhibition_progress(db, public_id)
         case _:
             raise _RequestError(404, 'unknown endpoint')
 
@@ -167,7 +185,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             with closing(open_database(self.server.database_path)) as db:
                 if write:
                     with write_transaction(db):
-                        status, result = _post(db, route, payload)
+                        status, result = _post(db, route, payload, self.server.options)
                 else:
                     db.execute('BEGIN')
                     status, result = _get(db, route)
@@ -175,7 +193,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             status, result = 400, {'error': str(error)}
         except (
             _RequestError, PublicationRejected, BindingRejected, EditRejected,
-            SignSnapshotRejected, ReleaseRejected, ReleaseNotFound,
+            SignSnapshotRejected, ReleaseRejected, ReleaseNotFound, ExhibitionRejected,
         ) as error:
             status, result = error.status, {'error': str(error)}
         except sqlite3.Error as error:
@@ -191,15 +209,29 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 
 class _SignServer(ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int], database_path: Path):
+    def __init__(self, address: tuple[str, int], database_path: Path,
+                 serve_options):
         self.database_path = database_path
         super().__init__(address, RequestHandler)
+        host, port = self.server_address[:2]
+        self.options = ServiceOptions(
+            venue_base=serve_options['venue_base'],
+            desk_base=f'http://{host}:{port}',
+            clock_path=serve_options['clock_path'],
+            primary_ttl=serve_options['primary_ttl'],
+        )
 
 
-def serve(database_path: str | Path, host: str = '127.0.0.1', port: int = 0) -> ThreadingHTTPServer:
+def serve(database_path: str | Path, host: str = '127.0.0.1', port: int = 0, *,
+          venue_base: str | None = None, clock_path: str | Path | None = None,
+          primary_ttl: int = 30) -> ThreadingHTTPServer:
     path = Path(database_path)
     initialize_database(path)
-    return _SignServer((host, port), path)
+    return _SignServer((host, port), path, {
+        'venue_base': venue_base,
+        'clock_path': clock_path,
+        'primary_ttl': primary_ttl,
+    })
 
 
 def main() -> None:
@@ -207,8 +239,12 @@ def main() -> None:
     parser.add_argument('--db', type=Path, required=True)
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8080)
+    parser.add_argument('--venue', default=None, help='venue base URL')
+    parser.add_argument('--clock', type=Path, default=None, help='shared monotonic tick file')
+    parser.add_argument('--primary-ttl', type=int, default=30)
     args = parser.parse_args()
-    with serve(args.db, args.host, args.port) as httpd:
+    with serve(args.db, args.host, args.port, venue_base=args.venue,
+               clock_path=args.clock, primary_ttl=args.primary_ttl) as httpd:
         host, port = httpd.server_address[:2]
         print(f'Exhibition sign service: http://{host}:{port}', flush=True)
         try:

@@ -6,6 +6,7 @@ from os import PathLike
 from assets.catalog import create_asset_catalog_tables
 from assets.revisions import create_asset_revision_tables
 from proofs.results import create_proof_tables
+from release.exhibition import create_exhibition_tables
 from release.issue import create_release_tables
 from signs.bindings import create_sign_binding_tables
 from signs.revisions import create_sign_revision_tables
@@ -45,3 +46,4 @@ def initialize_database(path: str | PathLike[str]) -> None:
         create_sign_revision_tables(db)
         create_proof_tables(db)
         create_release_tables(db)
+        create_exhibition_tables(db)
